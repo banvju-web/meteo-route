@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0e1420">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Météo de la route</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+/* VOICE: outil de route, sobre, lisible d'un coup d'œil avant de partir
+   IDEA: le ruban de la route coloré comme un panneau de conditions routières
+   PICTURE: ruban + carte colorée par tronçon, puis la liste des points de passage
+   COLOUR: nuit bleu marine (comme la météo de nuit), vert/jaune/rouge pour le risque
+   LAYOUT: une colonne de 680px, cartes empilées */
+:root{color-scheme:light dark;
+--bg:light-dark(#eef1f6,#0e1420);--card:light-dark(#fff,#172033);--line:light-dark(#d6dce8,#26324b);
+--tx:light-dark(#121826,#e8edf6);--mut:light-dark(#5b6880,#8d9bb5);--acc:light-dark(#1f5fd1,#6cb8ff);
+--ok:light-dark(#178a5a,#5fd4a0);--warn:light-dark(#b97800,#f5b441);--bad:light-dark(#c8333a,#ff6b6b);--na:light-dark(#aab3c3,#4a5670)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:680px;margin:0 auto;padding:16px 14px 40px}
+h1{font-size:22px;margin:4px 0 2px}
+.sub{color:var(--mut);font-size:13px;margin:0 0 14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+h2{font-size:13px;letter-spacing:.04em;color:var(--mut);margin:0 0 10px;font-weight:600}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>Météo de la route</h1>
+<p class="sub">Les prévisions à l'heure où tu passes à chaque endroit du trajet.</p>
+
+<style>
+.f{display:grid;gap:10px}
+.row{display:flex;gap:8px;align-items:center}
+.fld{position:relative;flex:1}
+label{display:block;font-size:13px;color:var(--mut);margin-bottom:4px}
+input,select,button{font:inherit;font-size:16px;color:var(--tx)}
+input,select{width:100%;min-height:44px;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg)}
+input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.ib{min-width:44px;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--bg);cursor:pointer;display:grid;place-items:center;padding:0}
+.ib svg{width:20px;height:20px;stroke:var(--tx);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.go{min-height:48px;border:0;border-radius:12px;background:var(--acc);color:#fff;font-weight:700;cursor:pointer}
+.go:disabled{opacity:.6;cursor:wait}
+.sug{position:absolute;z-index:1000;left:0;right:0;top:100%;margin:4px 0 0;padding:4px;list-style:none;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px #0004;display:none}
+.sug li{padding:10px;border-radius:8px;cursor:pointer;font-size:15px}
+.sug li small{display:block;color:var(--mut);font-size:13px}
+.sug li:hover,.sug li.on{background:var(--bg)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:6px 12px;font-size:14px;cursor:pointer;min-height:36px}
+.msg{font-size:14px;color:var(--mut);min-height:1.2em}
+.msg.err{color:var(--bad)}
+</style>
+<form class="card f" id="form" autocomplete="off">
+  <div class="row">
+    <div class="fld"><label for="a">Départ</label><input id="a" placeholder="Ville, adresse, lieu"><ul class="sug" id="sa"></ul></div>
+    <button type="button" class="ib" id="here" title="Ma position" aria-label="Utiliser ma position comme départ" style="align-self:flex-end"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
+  </div>
+  <div class="row">
+    <div class="fld"><label for="b">Arrivée</label><input id="b" placeholder="Ville, adresse, lieu"><ul class="sug" id="sb"></ul></div>
+    <button type="button" class="ib" id="swap" title="Inverser" aria-label="Inverser départ et arrivée" style="align-self:flex-end"><svg viewBox="0 0 24 24"><path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3"/></svg></button>
+  </div>
+  <div><label for="dt">Départ prévu</label><input id="dt" type="datetime-local"></div>
+  <div class="chips" id="recents"></div>
+  <button class="go" id="go" type="submit">Voir la météo du trajet</button>
+  <div class="msg" id="msg" role="status"></div>
+</form>
+
+<style>
+.verdict{display:grid;gap:10px}
+.vt{font-size:clamp(24px,6vw,32px);font-weight:800;line-height:1.1;margin:0}
+.vt.l0{color:var(--ok)}.vt.l1{color:var(--warn)}.vt.l2{color:var(--bad)}
+.kpi{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:15px;color:var(--mut)}
+.kpi b{color:var(--tx);white-space:nowrap}
+.rib{display:flex;height:22px;border-radius:6px;overflow:hidden;gap:2px}
+.rib i{display:block;height:100%}
+.ribl{display:flex;justify-content:space-between;font-size:13px;color:var(--mut)}
+.haz{margin:0;padding:0;list-style:none;display:grid;gap:6px}
+.haz li{padding:8px 10px;border-radius:10px;border-left:4px solid var(--warn);background:color-mix(in srgb,var(--warn) 12%,transparent);font-size:15px}
+.haz li.l2{border-color:var(--bad);background:color-mix(in srgb,var(--bad) 12%,transparent)}
+.haz li small{display:block;color:var(--mut);font-size:13px}
+.scs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.sc{border:2px solid var(--line);border-radius:12px;padding:8px 6px 6px;background:var(--bg);cursor:pointer;text-align:center;font-size:13px;color:var(--mut);min-height:44px}
+.sc b{display:block;color:var(--tx);font-size:15px}
+.sc .d{display:block;color:var(--tx);font-size:16px;font-weight:700;white-space:nowrap;margin-top:2px}
+.sc i{display:block;font-style:normal;font-weight:700;font-size:12px;color:#fff;border-radius:6px;padding:3px 2px;margin-top:6px}
+.sc i.c1{color:#1d1400}
+.sc.on{border-color:var(--acc)}
+.c0{background:var(--ok)}.c1{background:var(--warn)}.c2{background:var(--bad)}.cn{background:var(--na)}
+</style>
+<section class="card verdict" id="res" hidden></section>
+
+<style>
+.deps{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(66px,1fr);gap:4px;overflow-x:auto;padding-bottom:4px;scroll-snap-type:x mandatory}
+.dep{scroll-snap-align:start;border:2px solid transparent;border-radius:10px;padding:6px 2px;text-align:center;cursor:pointer;background:var(--bg);font-size:13px;min-height:58px}
+.dep i{display:block;height:8px;border-radius:4px;margin:4px 6px 0}
+.dep b{display:block;font-size:15px;white-space:nowrap}
+.dep.sel{border-color:var(--acc)}
+.dep.past{opacity:.45}
+.dep.best b::after{content:" ★";color:var(--ok)}
+.note{font-size:13px;color:var(--mut);margin:8px 0 0}
+</style>
+<section class="card" id="cmp" hidden>
+  <h2>Comparer l'heure de départ</h2>
+  <div class="deps" id="deps"></div>
+  <p class="note" id="best"></p>
+</section>
+
+<style>
+#map{height:300px;border-radius:12px;overflow:hidden;background:var(--bg)}
+</style>
+<section class="card" id="mapc" hidden><div id="map"></div></section>
+
+<style>
+.pts{margin:0;padding:0;list-style:none}
+.pt{display:grid;grid-template-columns:62px 6px minmax(0,1fr);gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.pt:first-child{border-top:0}
+.pt .tm{font-weight:700;font-size:17px;white-space:nowrap;text-align:right}
+.pt .tm small{display:block;font-weight:400;color:var(--mut);font-size:12px}
+.pt .bar{border-radius:3px}
+.pt .pl{font-weight:600}
+.pt .pl small{font-weight:400;color:var(--mut)}
+.pt .wx{font-size:14px;color:var(--mut)}
+.pt .wx b{color:var(--tx);font-weight:600}
+.tg{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.tg span{font-size:13px;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--warn) 18%,transparent)}
+.tg span.l2{background:color-mix(in srgb,var(--bad) 20%,transparent)}
+.tg span.l0{background:color-mix(in srgb,var(--mut) 15%,transparent)}
+</style>
+<section class="card" id="list" hidden>
+  <h2>Points de passage</h2>
+  <ul class="pts" id="pts"></ul>
+</section>
+
+<style>
+.links{display:flex;flex-wrap:wrap;gap:8px}
+.links a{color:var(--acc);font-size:15px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;text-decoration:none;min-height:40px}
+footer{color:var(--mut);font-size:12px;text-align:center;margin-top:16px;line-height:1.6}
+</style>
+<section class="card" id="ext" hidden>
+  <h2>Avant de partir</h2>
+  <div class="links" id="links"></div>
+  <p class="note">Ces prévisions décrivent le temps, pas l'état réel de la chaussée ni les fermetures : vérifie Québec 511 juste avant de partir.</p>
+</section>
+
+<footer>
+  Itinéraire : OSRM / © contributeurs OpenStreetMap · Recherche de lieux : Photon · Prévisions : Open-Meteo (modèles d'Environnement Canada inclus)<br>
+  Version <b>v2</b>
+</footer>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+
+<script id="core">
+/* ---------- Logique pure (testable sans navigateur) ---------- */
+var WMO={0:"Ciel dégagé",1:"Plutôt dégagé",2:"Partiellement nuageux",3:"Couvert",45:"Brouillard",48:"Brouillard givrant",51:"Bruine faible",53:"Bruine",55:"Bruine forte",56:"Bruine verglaçante",57:"Bruine verglaçante forte",61:"Pluie faible",63:"Pluie",65:"Pluie forte",66:"Pluie verglaçante",67:"Pluie verglaçante forte",71:"Neige faible",73:"Neige",75:"Neige forte",77:"Grésil",80:"Averses faibles",81:"Averses",82:"Averses fortes",85:"Averses de neige",86:"Fortes averses de neige",95:"Orage",96:"Orage avec grêle",99:"Orage avec forte grêle"};
+
+function num(x){return (typeof x==="number"&&isFinite(x))?x:null}
+
+/* Index horaire : "round" pour les valeurs instantanées (température, visibilité),
+   "ceil" pour les cumuls/maximums de l'heure précédente (précipitations, neige, rafales, code météo). */
+function hourIdx(times,eta,ceil){
+  if(!times||!times.length)return null;
+  var x=(eta-times[0])/3600;
+  var i=ceil?Math.ceil(x-1e-9):Math.round(x);
+  return (i<0||i>=times.length)?null:i;
+}
+
+/* Découpe l'itinéraire en points de passage (départ, intermédiaires, arrivée). */
+function sampleRoute(coords,segDur,segDist,steps,maxPts){
+  maxPts=maxPts||30;
+  var cumD=[0],cumT=[0],i;
+  for(i=0;i<segDist.length;i++){cumD.push(cumD[i]+(segDist[i]||0));cumT.push(cumT[i]+(segDur[i]||0));}
+  var total=cumD[cumD.length-1];
+  var spacing=Math.max(10000,total/(maxPts-1));
+  var stepEnds=[],acc=0;
+  (steps||[]).forEach(function(s){acc+=s.distance||0;stepEnds.push({end:acc,road:s.ref||s.name||""});});
+  function roadAt(d){
+    for(var k=0;k<stepEnds.length;k++){if(d<=stepEnds[k].end+1&&stepEnds[k].road)return stepEnds[k].road;}
+    for(k=stepEnds.length-1;k>=0;k--){if(stepEnds[k].end<d&&stepEnds[k].road)return stepEnds[k].road;}
+    return "";
+  }
+  var pts=[],next=0;
+  for(i=0;i<cumD.length;i++){
+    var last=i===cumD.length-1;
+    if(cumD[i]>=next||last){
+      if(last&&pts.length&&total-pts[pts.length-1].m<spacing*0.35&&pts.length>1)pts.pop();
+      pts.push({lat:coords[i][1],lon:coords[i][0],m:cumD[i],t:cumT[i],ci:i,road:roadAt(cumD[i])});
+      next=cumD[i]+spacing;
+    }
+  }
+  return {pts:pts,total:total,dur:cumT[cumT.length-1]};
+}
+
+/* Évalue les risques routiers à un point, à l'heure de passage. Niveaux : 0 OK, 1 prudence, 2 difficile. */
+function evalPoint(h,eta){
+  if(!h||!h.time)return {lvl:-1,tags:[],v:null};
+  var ir=hourIdx(h.time,eta,false),ic=hourIdx(h.time,eta,true);
+  if(ir===null||ic===null)return {lvl:-1,tags:[],v:null};
+  function g(k,i){return h[k]?num(h[k][i]):null}
+  var v={t:g("temperature_2m",ir),dew:g("dew_point_2m",ir),soil:g("soil_temperature_0cm",ir),vis:g("visibility",ir),depth:g("snow_depth",ir),
+    rain:(g("rain",ic)||0)+(g("showers",ic)||0),snow:g("snowfall",ic)||0,prec:g("precipitation",ic)||0,pp:g("precipitation_probability",ic),code:g("weather_code",ic),gust:g("wind_gusts_10m",ic)};
+  var T=[];function add(l,txt,k){T.push({lvl:l,txt:txt,k:k})}
+  var t=v.t,soil=v.soil,fz=[56,57,66,67].indexOf(v.code)>=0;
+  if(fz)add(2,"Pluie ou bruine verglaçante","verglas");
+  else if(v.rain>=0.1&&t!==null&&(t<=0.5||(soil!==null&&soil<=-0.5)))add(2,"Pluie sur chaussée gelée — verglas","verglas");
+  else if(v.rain>=0.1&&t!==null&&t<=2&&soil!==null&&soil<=0.5)add(1,"Pluie froide — risque de verglas","verglas");
+  if(v.snow>=1.5)add(2,"Neige forte ("+fmt1(v.snow)+" cm/h)","neige");
+  else if(v.snow>0.1)add(1,"Neige ("+fmt1(v.snow)+" cm/h)","neige");
+  else if(v.snow>0)add(0,"Quelques flocons","neige");
+  if(v.rain>=5&&!T.some(function(x){return x.k==="verglas"}))add(1,"Forte pluie — aquaplanage","pluie");
+  if(v.vis!==null){if(v.vis<300)add(2,"Visibilité très réduite ("+fmtVis(v.vis)+")","vis");else if(v.vis<1000)add(1,"Visibilité réduite ("+fmtVis(v.vis)+")","vis");}
+  var g2=v.gust;
+  if(g2!==null&&g2>=40&&t!==null&&t<=-1&&(v.snow>0||(v.depth!==null&&v.depth>=0.05)))add(g2>=60?2:1,"Poudrerie possible (rafales "+Math.round(g2)+" km/h)","poudrerie");
+  else if(g2!==null&&g2>=70)add(2,"Rafales très fortes ("+Math.round(g2)+" km/h)","vent");
+  else if(g2!==null&&g2>=50)add(1,"Rafales fortes ("+Math.round(g2)+" km/h)","vent");
+  if(!T.some(function(x){return x.k==="verglas"})&&v.prec<0.1&&t!==null&&t<=1&&t>-10&&v.dew!==null&&(t-v.dew)<=1&&soil!==null&&soil<=0)
+    add(1,"Glace noire ou givre possible","glace");
+  var lvl=0;T.forEach(function(x){if(x.lvl>lvl)lvl=x.lvl});
+  T.sort(function(a,b){return b.lvl-a.lvl});
+  return {lvl:lvl,tags:T,v:v};
+}
+
+function evalTrip(pts,wx,dep,factor){
+  var res=pts.map(function(p,i){var eta=dep+p.t*factor;var r=evalPoint(wx[i],eta);r.eta=eta;return r;});
+  var max=0,sum=0,miss=0;
+  res.forEach(function(r){if(r.lvl<0)miss++;else{sum+=r.lvl;if(r.lvl>max)max=r.lvl}});
+  return {res:res,max:max,sum:sum,miss:miss};
+}
+
+/* Choisit la meilleure heure de départ : pire niveau le plus bas, puis total le plus bas, puis la plus proche de l'heure voulue. */
+function pickBest(opts){
+  var best=null;
+  opts.forEach(function(o){
+    if(o.past||o.miss)return;
+    if(!best||o.max<best.max||(o.max===best.max&&(o.sum<best.sum||(o.sum===best.sum&&Math.abs(o.off)<Math.abs(best.off)))))best=o;
+  });
+  return best;
+}
+
+function fmt1(x){return (Math.round(x*10)/10).toString().replace(".",",")}
+function fmtVis(m){return m>=1000?fmt1(m/1000)+" km":Math.round(m/50)*50+" m"}
+function haversine(a,b){var R=6371000,r=Math.PI/180,dl=(b[1]-a[1])*r,dn=(b[0]-a[0])*r;var s=Math.sin(dl/2)**2+Math.cos(a[1]*r)*Math.cos(b[1]*r)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(s))}
+if(typeof module!=="undefined")module.exports={hourIdx:hourIdx,sampleRoute:sampleRoute,evalPoint:evalPoint,evalTrip:evalTrip,pickBest:pickBest,fmtVis:fmtVis};
+</script>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const tf=new Intl.DateTimeFormat("fr-CA",{hour:"2-digit",minute:"2-digit"});
+const df=new Intl.DateTimeFormat("fr-CA",{weekday:"short",day:"numeric",month:"short"});
+const hm=s=>tf.format(new Date(s*1000));
+const dayKey=d=>d.getFullYear()+"-"+d.getMonth()+"-"+d.getDate();
+const dayLbl=s=>{const d=new Date(s*1000),n=new Date();if(dayKey(d)===dayKey(n))return "aujourd'hui";const t=new Date(n);t.setDate(n.getDate()+1);if(dayKey(d)===dayKey(t))return "demain";return df.format(d)};
+const dur=s=>{const m=Math.round(s/60);return m<60?m+" min":Math.floor(m/60)+" h "+String(m%60).padStart(2,"0")};
+const SC=[{n:"Normale",f:1,d:"habituelle"},{n:"Prudente",f:1.15,d:"+15 %"},{n:"Hiver",f:1.3,d:"+30 %"}];
+const fac=()=>SC[state.sc].f;
+const LV=["Route correcte","Prudence","Conditions difficiles"];
+const sel={a:null,b:null};
+let state=null,map=null,layer=null;
+
+function msg(t,err){const m=$("msg");m.textContent=t||"";m.className="msg"+(err?" err":"")}
+async function getJSON(url,what){
+  let r;try{r=await fetch(url)}catch(e){throw new Error("Pas de connexion à "+what+".")}
+  if(!r.ok)throw new Error(what+" a répondu une erreur ("+r.status+").");
+  return r.json();
+}
+
+/* ---- Heure de départ par défaut : prochain quart d'heure ---- */
+function toLocalInput(d){const p=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())+"T"+p(d.getHours())+":"+p(d.getMinutes())}
+function defaultDt(){const d=new Date();d.setSeconds(0,0);d.setMinutes(Math.ceil((d.getMinutes()+1)/15)*15);return toLocalInput(d)}
+
+/* ---- Recherche de lieux (Photon) ---- */
+function placeLabel(p){const x=p.properties||{};const main=x.name||[x.housenumber,x.street].filter(Boolean).join(" ")||x.city||"";const sub=[x.city!==main?x.city:null,x.state,x.country!=="Canada"?x.country:null].filter(Boolean).join(", ");return {main,sub,full:sub?main+", "+sub:main}}
+async function geocode(q){
+  const j=await getJSON("https://photon.komoot.io/api/?limit=5&lang=fr&lat=46.5&lon=-72.5&q="+encodeURIComponent(q),"la recherche de lieux");
+  return (j.features||[]).map(f=>{const l=placeLabel(f);return {label:l.full,main:l.main,sub:l.sub,lat:f.geometry.coordinates[1],lon:f.geometry.coordinates[0]}});
+}
+function setupAuto(k){
+  const inp=$(k),ul=$("s"+k);let tm=null,items=[],cur=-1,seq=0;
+  const close=()=>{ul.style.display="none";cur=-1};
+  const choose=it=>{sel[k]=it;inp.value=it.label;close()};
+  inp.addEventListener("input",()=>{sel[k]=null;clearTimeout(tm);const q=inp.value.trim();if(q.length<3){close();return}
+    tm=setTimeout(async()=>{const my=++seq;try{items=await geocode(q)}catch(e){items=[]}if(my!==seq)return;
+      if(!items.length){close();return}
+      ul.innerHTML=items.map((it,i)=>"<li data-i='"+i+"'>"+esc(it.main)+(it.sub?"<small>"+esc(it.sub)+"</small>":"")+"</li>").join("");ul.style.display="block";cur=-1},300)});
+  ul.addEventListener("pointerdown",e=>{const li=e.target.closest("li");if(li){e.preventDefault();choose(items[+li.dataset.i])}});
+  inp.addEventListener("keydown",e=>{if(ul.style.display!=="block")return;const lis=ul.querySelectorAll("li");
+    if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();cur=(cur+(e.key==="ArrowDown"?1:-1)+lis.length)%lis.length;lis.forEach((l,i)=>l.classList.toggle("on",i===cur))}
+    else if(e.key==="Enter"&&cur>=0){e.preventDefault();choose(items[cur])}else if(e.key==="Escape")close()});
+  inp.addEventListener("blur",()=>setTimeout(close,150));
+}
+setupAuto("a");setupAuto("b");
+
+async function resolve(k){
+  if(sel[k])return sel[k];
+  const q=$(k).value.trim();if(!q)throw new Error("Indique le lieu "+(k==="a"?"de départ.":"d'arrivée."));
+  const r=await geocode(q);if(!r.length)throw new Error("Lieu introuvable : « "+q+" ».");
+  sel[k]=r[0];$(k).value=r[0].label;return r[0];
+}
+
+/* ---- Trajets récents ---- */
+const RK="meteoRoute.recents";
+function loadRec(){try{return JSON.parse(localStorage.getItem(RK))||[]}catch(e){return []}}
+function saveRec(a,b){try{let r=loadRec().filter(x=>!(x.a.label===a.label&&x.b.label===b.label));r.unshift({a,b});localStorage.setItem(RK,JSON.stringify(r.slice(0,6)))}catch(e){}renderRec()}
+const short=l=>l.split(",")[0];
+function renderRec(){const r=loadRec();$("recents").innerHTML=r.map((x,i)=>"<button type='button' class='chip' data-i='"+i+"'>"+esc(short(x.a.label))+" → "+esc(short(x.b.label))+"</button>").join("")}
+$("recents").addEventListener("click",e=>{const c=e.target.closest(".chip");if(!c)return;const x=loadRec()[+c.dataset.i];if(!x)return;sel.a=x.a;sel.b=x.b;$("a").value=x.a.label;$("b").value=x.b.label;run()});
+
+$("swap").addEventListener("click",()=>{const va=$("a").value,sa=sel.a;$("a").value=$("b").value;sel.a=sel.b;$("b").value=va;sel.b=sa});
+$("here").addEventListener("click",()=>{
+  if(!navigator.geolocation){msg("Position non disponible sur cet appareil.",true);return}
+  msg("Recherche de ta position…");
+  navigator.geolocation.getCurrentPosition(async p=>{
+    const it={lat:p.coords.latitude,lon:p.coords.longitude,label:"Ma position",main:"Ma position",sub:""};
+    try{const j=await getJSON("https://photon.komoot.io/reverse?lang=fr&lat="+it.lat+"&lon="+it.lon,"la recherche de lieux");const f=(j.features||[])[0];if(f){const x=f.properties;it.label="Ma position ("+(x.city||x.name||x.county||"")+")"}}catch(e){}
+    sel.a=it;$("a").value=it.label;msg("");
+  },()=>msg("Position refusée ou indisponible.",true),{enableHighAccuracy:false,timeout:10000});
+});
+
+/* ---- Calcul ---- */
+const HOURLY="temperature_2m,dew_point_2m,precipitation,rain,showers,snowfall,precipitation_probability,weather_code,visibility,wind_gusts_10m,soil_temperature_0cm,snow_depth";
+async function run(){
+  const go=$("go");go.disabled=true;
+  try{
+    msg("Recherche des lieux…");
+    const a=await resolve("a"),b=await resolve("b");
+    const dtv=$("dt").value;if(!dtv)throw new Error("Choisis l'heure de départ.");
+    const dep=Math.floor(new Date(dtv).getTime()/1000);
+    msg("Calcul de l'itinéraire…");
+    const r=await getJSON("https://router.project-osrm.org/route/v1/driving/"+a.lon+","+a.lat+";"+b.lon+","+b.lat+"?overview=full&geometries=geojson&steps=true&annotations=duration,distance","le calcul d'itinéraire");
+    if(r.code!=="Ok"||!r.routes||!r.routes.length)throw new Error("Aucun itinéraire routier trouvé entre ces deux lieux.");
+    const route=r.routes[0],coords=route.geometry.coordinates;
+    const segDur=[],segDist=[],steps=[];
+    route.legs.forEach(l=>{segDur.push(...l.annotation.duration);segDist.push(...l.annotation.distance);steps.push(...l.steps)});
+    const s=sampleRoute(coords,segDur,segDist,steps,20);
+    const now=Date.now()/1000,today0=new Date();today0.setHours(0,0,0,0);
+    const lastNeeded=dep+12*3600+s.dur*1.3;
+    const days=Math.min(16,Math.max(1,Math.ceil((lastNeeded-today0.getTime()/1000)/86400)+1));
+    if(dep>today0.getTime()/1000+16*86400-s.dur*1.3)throw new Error("Les prévisions ne vont pas au-delà de 16 jours.");
+    msg("Prévisions météo sur "+s.pts.length+" points…");
+    const w=await getJSON("https://api.open-meteo.com/v1/forecast?latitude="+s.pts.map(p=>p.lat.toFixed(4)).join(",")+"&longitude="+s.pts.map(p=>p.lon.toFixed(4)).join(",")+"&hourly="+HOURLY+"&timeformat=unixtime&wind_speed_unit=kmh&forecast_days="+days,"les prévisions météo");
+    const wx=(Array.isArray(w)?w:[w]).map(x=>x.hourly);
+    if(wx.length!==s.pts.length)throw new Error("Prévisions incomplètes, réessaie.");
+    state={a,b,s,wx,coords,dep,sc:0,sel:0,names:s.pts.map(()=>null)};
+    state.names[0]=short(a.label);state.names[s.pts.length-1]=short(b.label);
+    saveRec(a,b);msg(dep<now-1800?"Attention : l'heure de départ est passée.":"");
+    render();nameStops();
+  }catch(e){msg(e.message||"Erreur inattendue.",true)}
+  finally{go.disabled=false}
+}
+$("form").addEventListener("submit",e=>{e.preventDefault();run()});
+
+/* ---- Noms des points intermédiaires (en arrière-plan) ---- */
+async function nameStops(){
+  const st=state,idx=st.s.pts.map((_,i)=>i).filter(i=>!st.names[i]);let k=0;
+  async function worker(){while(k<idx.length){const i=idx[k++];const p=st.s.pts[i];
+    try{const j=await getJSON("https://photon.komoot.io/reverse?lang=fr&lat="+p.lat+"&lon="+p.lon,"la recherche de lieux");const f=(j.features||[])[0];if(f){const x=f.properties;st.names[i]=x.city||x.district||x.county||x.name||null}}catch(e){}
+    if(st===state){renderList();renderVerdict()}}}
+  await Promise.all([worker(),worker(),worker()]);
+}
+
+/* ---- Rendu ---- */
+const cls=l=>l<0?"cn":"c"+l;
+function render(){
+  const st=state,base=st.dep,offs=[];
+  for(let o=-3;o<=12;o++){const d=base+o*3600;const ev=evalTrip(st.s.pts,st.wx,d,fac());offs.push({off:o,dep:d,max:ev.max,sum:ev.sum,miss:ev.miss,past:d<Date.now()/1000-600,ev})}
+  st.offs=offs;st.best=pickBest(offs);
+  renderVerdict();renderCmp();renderList();renderMap();renderLinks();
+  ["res","cmp","list","ext"].forEach(id=>$(id).hidden=false);
+}
+function cur(){return state.offs.find(o=>o.off===state.sel)}
+function nameAt(i){return state.names[i]||("km "+Math.round(state.s.pts[i].m/1000))}
+
+function hazards(ev){
+  const by={};
+  ev.res.forEach((r,i)=>r.tags.forEach(t=>{if(t.lvl<1)return;const x=by[t.k]||(by[t.k]={lvl:0,txt:t.txt,first:i,last:i});if(t.lvl>x.lvl){x.lvl=t.lvl;x.txt=t.txt}x.last=i}));
+  return Object.values(by).sort((a,b)=>b.lvl-a.lvl);
+}
+function renderVerdict(){
+  const st=state,o=cur(),ev=o.ev,pts=st.s.pts,n=pts.length;
+  const arr=o.dep+st.s.dur*fac();
+  const scs=SC.map((x,k)=>{const e=evalTrip(pts,st.wx,o.dep,x.f);const lv=e.miss===n?-1:e.max;return "<button type='button' class='sc"+(k===st.sc?" on":"")+"' data-k='"+k+"' aria-pressed='"+(k===st.sc)+"'><b>"+x.n+"</b>"+x.d+"<span class='d'>"+dur(st.s.dur*x.f)+"</span><span style='white-space:nowrap'>arr. "+hm(o.dep+st.s.dur*x.f)+"</span><i class='"+cls(lv)+"'>"+(lv<0?"Hors prévisions":["Sûr","Prudence","Difficile"][lv])+"</i></button>"}).join("");
+  const hz=hazards(ev);
+  const total=st.s.total;
+  let rib="";for(let i=0;i<n-1;i++){const l=Math.max(ev.res[i].lvl,ev.res[i+1].lvl);rib+="<i class='"+cls(l)+"' style='flex:"+((pts[i+1].m-pts[i].m)/total*100).toFixed(2)+"'></i>"}
+  const lvlTxt=ev.miss===n?"Hors des prévisions":LV[ev.max];
+  $("res").innerHTML=
+    "<h2>Départ "+dayLbl(o.dep)+" à "+hm(o.dep)+" · scénario "+SC[st.sc].n.toLowerCase()+"</h2>"+
+    "<p class='vt l"+(ev.miss===n?"":ev.max)+"'>"+lvlTxt+"</p>"+
+    "<div class='rib' aria-hidden='true'>"+rib+"</div>"+
+    "<div class='ribl'><span>"+esc(short(st.a.label))+" · "+hm(o.dep)+"</span><span>"+esc(short(st.b.label))+" · "+hm(arr)+"</span></div>"+
+    "<div class='kpi'><span>Distance <b>"+Math.round(total/1000)+" km</b></span><span>Arrivée <b>"+hm(arr)+(dayLbl(arr)!==dayLbl(o.dep)?" ("+dayLbl(arr)+")":"")+"</b></span></div>"+
+    "<div class='scs'>"+scs+"</div><p class='note' style='margin:0'>Plus tu roules lentement, plus tu passes tard à chaque endroit, et la météo peut changer. Touche un scénario pour voir son détail.</p>"+
+    (hz.length?"<ul class='haz'>"+hz.map(h=>"<li class='l"+h.lvl+"'>"+esc(h.txt)+"<small>"+esc(nameAt(h.first))+(h.last!==h.first?" → "+esc(nameAt(h.last)):"")+" · <span style='white-space:nowrap'>vers "+hm(ev.res[h.first].eta)+(h.last!==h.first?" – "+hm(ev.res[h.last].eta):"")+"</span></small></li>").join("")+"</ul>":
+      (ev.miss<n?"<p class='note' style='margin:0'>Aucun risque météo particulier prévu sur le trajet.</p>":""))+
+    (ev.miss&&ev.miss<n?"<p class='note'>"+ev.miss+" point(s) hors de la période de prévision.</p>":"");
+}
+function renderCmp(){
+  const st=state;
+  $("deps").innerHTML=st.offs.map(o=>"<button type='button' class='dep"+(o.off===st.sel?" sel":"")+(o.past?" past":"")+(st.best&&o.off===st.best.off?" best":"")+"' data-o='"+o.off+"' aria-label='Départ à "+hm(o.dep)+" : "+(o.miss===st.s.pts.length?"hors prévisions":LV[o.max])+"'><b>"+hm(o.dep).replace(/ ?h ?00$/," h")+"</b>"+(o.off===0?"prévu":(o.off>0?"+":"")+o.off+" h")+"<i class='"+(o.miss===st.s.pts.length?"cn":cls(o.max))+"'></i></button>").join("");
+  const b=st.best,c=cur();
+  $("best").textContent=!b?"Aucune heure de départ à venir n'a des prévisions complètes.":
+    (b.max===c.max&&b.sum===c.sum?(b.off===st.sel?"L'heure affichée est le meilleur choix dans cette fenêtre.":"L'heure affichée vaut la meilleure de la fenêtre."):
+    "Meilleur départ dans la fenêtre : "+hm(b.dep)+" ("+LV[b.max].toLowerCase()+"). Touche une heure pour voir le détail.");
+  const s=$("deps").querySelector(".sel");if(s)s.scrollIntoView({block:"nearest",inline:"center"});
+}
+$("res").addEventListener("click",e=>{const b=e.target.closest(".sc");if(!b)return;state.sc=+b.dataset.k;render()});
+$("deps").addEventListener("click",e=>{const d=e.target.closest(".dep");if(!d)return;state.sel=+d.dataset.o;renderVerdict();renderCmp();renderList();renderMap()});
+
+function renderList(){
+  const st=state,ev=cur().ev;
+  $("pts").innerHTML=st.s.pts.map((p,i)=>{
+    const r=ev.res[i],v=r.v;
+    const road=p.road&&!/^\s*$/.test(p.road)?" <small>· "+esc(p.road)+"</small>":"";
+    let wx;
+    if(!v)wx="Hors de la période de prévision";
+    else{
+      const bits=[];
+      if(v.t!==null)bits.push("<b>"+(v.t>0?"+":"")+Math.round(v.t)+"°</b>");
+      bits.push(esc(WMO[v.code]||"—"));
+      if(v.snow>0)bits.push("neige "+fmt1(v.snow)+" cm/h");
+      else if(v.prec>0)bits.push(fmt1(v.prec)+" mm/h");
+      if(v.pp!==null&&v.pp>0)bits.push(v.pp+" %");
+      if(v.gust!==null)bits.push("rafales "+Math.round(v.gust));
+      if(v.vis!==null&&v.vis<10000)bits.push("vis. "+fmtVis(v.vis));
+      if(v.soil!==null)bits.push("sol "+(v.soil>0?"+":"")+Math.round(v.soil)+"°");
+      wx=bits.join(" · ");
+    }
+    const tags=r.tags.length?"<div class='tg'>"+r.tags.map(t=>"<span class='l"+t.lvl+"'>"+esc(t.txt)+"</span>").join("")+"</div>":"";
+    return "<li class='pt'><div class='tm'>"+hm(r.eta)+"<small>"+Math.round(p.m/1000)+" km</small></div><div class='bar "+cls(r.lvl)+"'></div><div><div class='pl'>"+esc(nameAt(i))+road+"</div><div class='wx'>"+wx+"</div>"+tags+"</div></li>";
+  }).join("");
+}
+
+function renderMap(){
+  if(!window.L)return;
+  $("mapc").hidden=false;
+  const st=state,ev=cur().ev,pts=st.s.pts;
+  const col=l=>getComputedStyle(document.body).getPropertyValue(l<0?"--na":["--ok","--warn","--bad"][l]).trim()||"#888";
+  if(!map){map=L.map("map",{zoomControl:true,attributionControl:true});L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:18,attribution:"© OpenStreetMap"}).addTo(map)}
+  if(layer)layer.remove();layer=L.layerGroup().addTo(map);
+  for(let i=0;i<pts.length-1;i++){
+    const seg=st.coords.slice(pts[i].ci,pts[i+1].ci+1).map(c=>[c[1],c[0]]);
+    L.polyline(seg,{color:col(Math.max(ev.res[i].lvl,ev.res[i+1].lvl)),weight:6,opacity:.9}).addTo(layer);
+  }
+  pts.forEach((p,i)=>{const r=ev.res[i];L.circleMarker([p.lat,p.lon],{radius:i===0||i===pts.length-1?7:4,color:"#fff",weight:1.5,fillColor:col(r.lvl),fillOpacity:1})
+    .bindTooltip(esc(nameAt(i))+" · "+hm(r.eta)+(r.v&&r.v.t!==null?" · "+Math.round(r.v.t)+"°":"")).addTo(layer)});
+  map.fitBounds(L.latLngBounds(st.coords.map(c=>[c[1],c[0]])),{padding:[16,16]});
+  setTimeout(()=>map.invalidateSize(),50);
+}
+
+function renderLinks(){
+  const st=state;
+  const g="https://www.google.com/maps/dir/?api=1&travelmode=driving&origin="+st.a.lat+","+st.a.lon+"&destination="+st.b.lat+","+st.b.lon;
+  $("links").innerHTML="<a href='https://www.quebec511.info/' target='_blank' rel='noopener'>Québec 511 (état des routes)</a><a href='https://meteo.gc.ca/' target='_blank' rel='noopener'>Alertes Environnement Canada</a><a href='"+esc(g)+"' target='_blank' rel='noopener'>Ouvrir dans Google Maps</a>";
+}
+
+/* ---- Démarrage : dernier trajet prérempli ---- */
+$("dt").value=defaultDt();
+renderRec();
+const last=loadRec()[0];
+if(last){sel.a=last.a;sel.b=last.b;$("a").value=last.a.label;$("b").value=last.b.label}
+else{$("a").value="Montréal";$("b").value="Québec"}
+}
+</script>
+</body>
+</html>
